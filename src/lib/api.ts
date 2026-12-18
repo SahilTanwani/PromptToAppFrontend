@@ -1,6 +1,6 @@
 import { ChatMessage, DeployResponse, FileNode, LoginCredentials, LoginResponse, ProjectSummaryResponse, ProjectRequest, ProjectResponse, ProjectMember, ProjectRole, SignupRequest, AuthResponse } from "./types";
 
-const BASE_URL = "http://localhost:8080";
+const BASE_URL = "http://localhost:8081";
 
 export const getAuthToken = () => localStorage.getItem("auth_token");
 
@@ -28,7 +28,10 @@ export const getUserInfo = (): { id: number; username: string; name: string } | 
 export const removeUserInfo = () => localStorage.removeItem("user_info");
 
 // LocalStorage keys
-export const PREVIEW_URL_KEY = "preview_url";
+/** Old single global key - shared by every project, which leaked previews between projects. */
+export const LEGACY_PREVIEW_URL_KEY = "preview_url";
+/** Preview URLs are stored per project. */
+export const previewUrlKey = (projectId: string) => `preview_url:${projectId}`;
 export const OPEN_TABS_KEY = "open_tabs";
 export const ACTIVE_TAB_KEY = "active_tab";
 
@@ -332,6 +335,7 @@ export const api = {
         let sseBuffer = ""; // To handle split SSE lines
         let fullContentBuffer = ""; // To accumulate clean text for file regex
         let lastProcessedIndex = 0; // Optimization for regex
+        let sawDone = false; // backend sends <!--done--> as the last event of every complete reply
 
         while (true) {
           const { done, value } = await reader.read();
@@ -355,6 +359,7 @@ export const api = {
               // FIX: Parse JSON to get the real text with newlines preserved
               const parsed = JSON.parse(dataStr);
               const content = parsed.text;
+              if (content === "<!--done-->") { sawDone = true; continue; }
 
               // 1. Send clean text to UI
               onChunk(content);
@@ -369,6 +374,8 @@ export const api = {
           }
         }
 
+        // The connection closed before the backend said it was done -> the reply was cut off
+        if (!sawDone) throw new Error("Lost connection to the server before the response finished");
         onComplete();
       })
       .catch((error) => {

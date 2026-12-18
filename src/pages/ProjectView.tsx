@@ -17,6 +17,7 @@ import { RuntimeErrorAlert, RuntimeError } from "@/components/RuntimeErrorAlert"
 import { generateGradient, cn } from "@/lib/utils";
 import { ProjectResponse } from "@/lib/types";
 import { ShareDialog } from "@/components/ShareDialog";
+import { closeOpenTags } from "@/hooks/use-stream-parser";
 
 type ViewMode = "code" | "preview";
 
@@ -50,6 +51,10 @@ export function ProjectView() {
   // Load chat history on mount
   useEffect(() => {
     if (!projectId) return;
+    // Switching projects: drop state that belongs to the previous one
+    setMessages([]);
+    setRuntimeError(null);
+    setUpdatedFiles(new Map());
 
     const loadData = async () => {
       setIsLoadingHistory(true);
@@ -66,7 +71,8 @@ export function ProjectView() {
           createdAt: msg.createdAt,
           events: msg.events,
         }));
-        setMessages(formattedMessages);
+        // Keep anything the user sent while history was loading (otherwise it vanishes mid-stream)
+        setMessages((prev) => [...formattedMessages, ...prev]);
         setProject(projectData);
       } catch (error) {
         console.error("Failed to load project data:", error);
@@ -162,14 +168,20 @@ export function ProjectView() {
       (error) => {
         // Handle error
         toast({
-          title: "Chat error",
-          description: error.message,
+          title: "Response interrupted",
+          description: "Lost connection to the server. Use “Try again” in the chat to rerun your request.",
           variant: "destructive",
         });
+        // Keep whatever was generated and say clearly that it stopped early (offers a Continue button)
         setMessages((prev) =>
           prev.map((msg) =>
             msg.id === aiMessageId
-              ? { ...msg, content: "Sorry, an error occurred.", isStreaming: false }
+              ? {
+                  ...msg,
+                  // close any tag the stream was cut off in, or the notice gets swallowed by it
+                  content: closeOpenTags(msg.content) + '\n<message phase="incomplete">⚠️ Lost connection to the server before the response finished.</message>',
+                  isStreaming: false,
+                }
               : msg
           )
         );
@@ -441,7 +453,9 @@ Please analyze this error and fix the code to resolve it.`;
                 </div>
                 <div className={cn("h-full absolute inset-0", viewMode !== "preview" && "hidden")}>
                   <PreviewPanel
+                    key={projectId} // fresh preview state per project - never show another project's preview
                     projectId={projectId}
+                    isBuilding={isStreaming}
                     runtimeError={runtimeError}
                     onDismiss={() => setRuntimeError(null)}
                     onFix={handleFixError}

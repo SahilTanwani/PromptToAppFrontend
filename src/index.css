@@ -186,3 +186,8 @@
     }
   }
 }
+
+/* Sweeping highlight used by the AI build-status card */
+@keyframes shimmer {
+  100% { transform: translateX(100%); }
+}

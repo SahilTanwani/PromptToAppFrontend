@@ -1,11 +1,12 @@
 import { useState, useRef, useEffect } from "react";
-import { Send, Loader2, Bot, ThumbsUp, ThumbsDown, Copy, RotateCcw, MoreHorizontal, FileCode } from "lucide-react";
+import { Send, Loader2, Bot, ThumbsUp, ThumbsDown, Copy, RotateCcw, MoreHorizontal, FileCode, AlertTriangle, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { format } from "date-fns";
 import { useStreamParser } from "../hooks/use-stream-parser";
 import { ChatEventRenderer } from './ChatEventRenderer';
-import { ChatEvent } from "@/lib/types";
+import { ChatEvent, ChatEventType } from "@/lib/types";
+import { BuildStatus } from "./BuildStatus";
 
 export interface ChatMessage {
   id: string;
@@ -84,9 +85,18 @@ export function ChatPanel({ messages, onSendMessage, isStreaming, isLoading, rea
           </div>
         ) : (
           <div className="flex flex-col">
-            {messages.map((message) => (
+            {messages.map((message, idx) => (
               <MessageItem key={message.id} message={message}
-                isStreaming={isStreaming && message.isStreaming} />
+                isStreaming={isStreaming && message.isStreaming}
+                onContinue={!readOnly && !isStreaming && idx === messages.length - 1
+                  ? (lostServer: boolean) => {
+                      // The model doesn't see chat history, so always include the original request
+                      const original = [...messages.slice(0, idx)].reverse().find((m) => m.role === "user")?.content ?? "";
+                      onSendMessage(lostServer
+                        ? original // nothing was saved - simply run the same request again
+                        : `Continue my previous request - it was interrupted before it finished. Some files are already saved; check the current files and complete everything that's still missing.\n\nOriginal request: ${original}`);
+                    }
+                  : undefined} />
             ))}
           </div>
         )}
@@ -103,13 +113,13 @@ export function ChatPanel({ messages, onSendMessage, isStreaming, isLoading, rea
             onKeyDown={handleKeyDown}
             placeholder={readOnly ? "You have view-only access to this project" : "Describe what you want to build..."}
             className="min-h-[48px] max-h-[200px] pr-12 resize-none bg-muted/30 border-border/30 focus:border-primary/50 rounded-xl text-sm"
-            disabled={isStreaming || readOnly}
+            disabled={isStreaming || readOnly || isLoading}
             rows={1}
           />
           <Button
             type="submit"
             size="icon"
-            disabled={!input.trim() || isStreaming || readOnly}
+            disabled={!input.trim() || isStreaming || readOnly || isLoading}
             className="absolute right-2 bottom-2 h-8 w-8 rounded-lg"
           >
             {isStreaming ? (
@@ -137,15 +147,23 @@ export function ChatPanel({ messages, onSendMessage, isStreaming, isLoading, rea
 }
 
 // Inner Component to handle logic per message
-function MessageItem({ message, isStreaming }: { message: ChatMessage, isStreaming: boolean }) {
+/** Notices the backend (gave up after retries) or the client (lost connection) add to an unfinished reply. */
+const INCOMPLETE_RE = /I couldn't finish this response|Lost connection to the server/;
+
+function MessageItem({ message, isStreaming, onContinue }: { message: ChatMessage, isStreaming: boolean, onContinue?: (lostServer: boolean) => void }) {
   // Use the stream parser to turn raw XML text into Event objects live
   // 1. Parse content live if we are streaming OR if we don't have DB events yet
   const liveEvents = useStreamParser(message.content || "");
 
   // 2. Logic: If we have DB events, use them. Otherwise, use the parsed content.
-  const eventsToRender = (message.events && message.events.length > 0)
+  const allEvents = (message.events && message.events.length > 0)
     ? message.events
     : liveEvents;
+  // The "incomplete" notice gets its own card (with a Continue button) instead of plain text
+  const incompleteEvent = !isStreaming
+    ? allEvents.find((e) => e.type === ChatEventType.MESSAGE && INCOMPLETE_RE.test(e.content))
+    : undefined;
+  const eventsToRender = incompleteEvent ? allEvents.filter((e) => e !== incompleteEvent) : allEvents;
 
   return (
     <div className={`p-5 border-b border-border/10 ${message.role === 'user' ? 'bg-muted/10' : 'bg-background'}`}>
@@ -180,6 +198,13 @@ function MessageItem({ message, isStreaming }: { message: ChatMessage, isStreami
               })}
             </div>
 
+            {incompleteEvent && <IncompleteNotice content={incompleteEvent.content} onContinue={onContinue} />}
+
+            {/* Live progress while the AI works - never leave a blank message */}
+            {isStreaming && (
+              <BuildStatus raw={message.content || ""} startedAt={Number(message.id) || Date.now()} />
+            )}
+
             {/* Action buttons for assistant message */}
             {!message.isStreaming && eventsToRender.length > 0 && (
               <div className="flex items-center gap-1 pt-2">
@@ -200,6 +225,30 @@ function MessageItem({ message, isStreaming }: { message: ChatMessage, isStreami
           </div>
         )}
       </div>
+    </div>
+  );
+}
+function IncompleteNotice({ content, onContinue }: { content: string; onContinue?: (lostServer: boolean) => void }) {
+  const lostServer = /Lost connection to the server/.test(content);
+  return (
+    <div role="alert" className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4">
+      <div className="flex items-start gap-3">
+        <AlertTriangle className="w-4 h-4 text-amber-400 mt-0.5 shrink-0" />
+        <div className="flex-1 min-w-0">
+          <p className="text-sm font-semibold text-amber-200">This response didn't finish</p>
+          <p className="text-xs text-amber-100/80 mt-1 leading-relaxed">
+            {lostServer
+              ? "The connection to the server was lost before the AI was done, so this reply wasn't saved. Try again to run your request from the start."
+              : "The AI kept stopping before it was done, even after retrying. Files shown as edited above were saved - continue to finish the rest."}
+          </p>
+        </div>
+      </div>
+      {onContinue && (
+        <Button size="sm" onClick={() => onContinue(lostServer)} className="mt-3 h-8 bg-amber-500 hover:bg-amber-400 text-black font-medium">
+          {lostServer ? <RotateCcw className="w-3.5 h-3.5 mr-1.5" /> : <Play className="w-3.5 h-3.5 mr-1.5" />}
+          {lostServer ? "Try again" : "Continue where it left off"}
+        </Button>
+      )}
     </div>
   );
 }

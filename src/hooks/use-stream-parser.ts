@@ -7,8 +7,33 @@ import { ChatEvent, ChatEventType } from '@/lib/types';
 const PARSE_REGEX = /<(tool|message|file)(?:[^>]*)>([\s\S]*?)(?:<\/\1>|$)/gi;
 const ATTR_REGEX = /(?:path|args)="([^"]+)"/i;
 
-export const useStreamParser = (streamBuffer: string) => {
+/** Sent by the backend before it resumes an interrupted generation. */
+export const RESUME_MARKER = "<!--resume-->";
+
+/**
+ * The text before each resume marker may end mid-file / mid-message (the model connection dropped).
+ * The backend discards that partial file, so do the same here: never show a half-written file as "Edited".
+ */
+/** Drop an unterminated trailing <file> and close an unterminated <message>/<tool>. */
+export function closeOpenTags(part: string): string {
+  let text = part;
+  const openFile = text.lastIndexOf("<file");
+  if (openFile > text.lastIndexOf("</file>")) text = text.slice(0, openFile);
+  if (text.lastIndexOf("<message") > text.lastIndexOf("</message>")) text += "</message>";
+  if (text.lastIndexOf("<tool") > text.lastIndexOf("</tool>")) text += "</tool>";
+  return text;
+}
+
+export function cleanResumedStream(raw: string): string {
+  if (!raw.includes(RESUME_MARKER)) return raw;
+  const parts = raw.split(RESUME_MARKER);
+  const cleaned = parts.slice(0, -1).map(closeOpenTags);
+  return [...cleaned, parts[parts.length - 1]].join("");
+}
+
+export const useStreamParser = (rawBuffer: string) => {
   return useMemo(() => {
+    const streamBuffer = cleanResumedStream(rawBuffer);
     const events: ChatEvent[] = [];
     let match: RegExpExecArray | [any, any, any];
     
@@ -46,5 +71,5 @@ export const useStreamParser = (streamBuffer: string) => {
     }
 
     return events;
-  }, [streamBuffer]);
+  }, [rawBuffer]);
 };
